@@ -295,6 +295,72 @@ pub fn open_run() {
     tap(&[VK_LWIN, VK_R]);
 }
 
+/// Windows' own COM interface for toggling the Touch Keyboard (`TabTip.exe`).
+#[allow(non_snake_case)]
+mod tip {
+    use windows::{
+        Win32::Foundation::HWND,
+        core::{HRESULT, IUnknown, IUnknown_Vtbl},
+    };
+    use windows_core::interface;
+
+    #[interface("37c994e7-432b-4834-a2f7-dce1f13b834b")]
+    pub unsafe trait ITipInvocation: IUnknown {
+        pub unsafe fn Toggle(&self, hwnd: HWND) -> HRESULT;
+    }
+}
+
+/// Toggles the Windows Touch Keyboard (`TabTip.exe` via `ITipInvocation`),
+/// falling back to the classic On-Screen Keyboard (`osk.exe`) if unavailable.
+pub fn toggle_touch_keyboard() {
+    allow_foreground();
+    if try_toggle_touch_keyboard().is_err() {
+        let _ = open("osk.exe");
+    }
+}
+
+fn try_toggle_touch_keyboard() -> windows::core::Result<()> {
+    use windows::{
+        Win32::{
+            System::Com::{
+                CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED,
+                CoCreateInstance, CoInitializeEx, CoUninitialize,
+            },
+            UI::WindowsAndMessaging::GetDesktopWindow,
+        },
+        core::GUID,
+    };
+
+    const CLSID_UI_HOST_NO_LAUNCH: GUID =
+        GUID::from_u128(0x4ce576fa_83dc_4f88_951c_9d0782b4e376);
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: Matches a successful `CoInitializeEx` on this thread.
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    // SAFETY: Initialize COM on the calling thread if not yet initialized;
+    // `RPC_E_CHANGED_MODE` means the caller already initialized it differently.
+    let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let _guard = ComGuard(init.is_ok());
+
+    // SAFETY: Activates Windows' registered `UIHostNoLaunch` COM class and
+    // calls `ITipInvocation::Toggle` with the desktop window handle.
+    let invocation: tip::ITipInvocation = unsafe {
+        CoCreateInstance(
+            &CLSID_UI_HOST_NO_LAUNCH,
+            None,
+            CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
+        )?
+    };
+    unsafe { invocation.Toggle(GetDesktopWindow()).ok() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

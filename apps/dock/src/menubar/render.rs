@@ -405,6 +405,7 @@ impl MenuBar {
                 items.push((symbol(&[(glyph::AIRPLANE, 1.0)])?, Action::Network));
             }
         }
+        items.push((symbol(&[(glyph::KEYBOARD, 1.0)])?, Action::TouchKeyboard));
         if let Some(volume) = status.volume {
             let speaker = if volume.muted {
                 glyph::MUTE

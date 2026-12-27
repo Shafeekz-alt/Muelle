@@ -276,6 +276,8 @@ enum Action {
     Power,
     /// The Wi-Fi, Ethernet or offline icon: the list of networks.
     Network,
+    /// The Windows Touch Keyboard (`TabTip.exe`, falling back to `osk.exe`).
+    TouchKeyboard,
     Sound,
     Search,
     TaskView,

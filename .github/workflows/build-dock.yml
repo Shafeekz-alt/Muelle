@@ -1,0 +1,23 @@
+name: Build Muelle Dock
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Build muelle.exe (release)
+        run: cargo build --release -p muelle
+      - name: Upload muelle.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: muelle-exe
+          path: target/release/muelle.exe
+          if-no-files-found: error
+          retention-days: 7

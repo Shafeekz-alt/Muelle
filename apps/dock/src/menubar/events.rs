@@ -516,6 +516,8 @@ impl MenuBar {
             }
             // Windows' own list of networks, anchored under the clicked icon.
             Some(Action::Network) => launcher::open_network_list_from(origin),
+            // Windows 11 Touch Keyboard (falls back to classic osk.exe).
+            Some(Action::TouchKeyboard) => launcher::toggle_touch_keyboard(),
             // Without an output device there is nothing to slide: Windows'
             // own sound page says why.
             Some(Action::Sound) if self.status.volume.is_none() => {
