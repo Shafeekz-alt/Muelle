@@ -30,11 +30,11 @@ pub(crate) mod panels;
 mod render;
 pub(crate) mod shelf_panel;
 mod status_menu;
-mod status_tip;
+pub(crate) mod status_tip;
 mod tray_drag;
 mod usage_capsules;
 mod visibility;
-mod volume_mixer;
+pub(crate) mod volume_mixer;
 mod window;
 
 #[cfg(test)]
@@ -170,6 +170,8 @@ const INPUT_EVERY_MS: u32 = 250;
 const SECONDS_TIMER: usize = 13;
 /// Throttles per-app CoreAudio volume writes during mixer slider dragging.
 const APP_VOLUME_TIMER: usize = 14;
+/// Closes the notice of a file that came to the shelf by itself.
+const SHELF_NOTICE_TIMER: usize = 15;
 const PANEL_CLOSE_MS: u32 = 140;
 const PANEL_CLOSE_FALLBACK_MS: u32 = PANEL_CLOSE_MS + 140;
 const PANEL_CLOSE_DONE: u32 = WM_APP + 36;
@@ -213,6 +215,8 @@ pub(crate) const NOTICE_HEIGHT: f32 = 46.0;
 pub(crate) const PLAYER_SOURCE_HEIGHT: f32 = 28.0;
 pub(crate) const PANEL_RADIUS: f32 = 18.0;
 pub(crate) const PANEL_SHADOW_MARGIN: f32 = 20.0;
+/// The same at its sides, where the shadow does not reach as far.
+const PANEL_SHADOW_SIDE: f32 = 12.0;
 const WM_POWERBROADCAST: u32 = 0x0218;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// AppBar notifications need a message id; the bar ignores them.
@@ -325,8 +329,6 @@ pub struct MenuBarWidgets {
     pub circle_menu: bool,
     /// What it looks like (`Config::menu_bar_icon`).
     pub icon: MenuBarIcon,
-    /// Takes the colour of the maximized window (`Config::menu_bar_window_tint`).
-    pub window_tint: bool,
     /// Whether the island shows (`Config::menu_bar_island`).
     pub island: bool,
     pub island_position: IslandPosition,
@@ -347,7 +349,6 @@ pub struct MenuBarWidgets {
     pub clock_size: u8,
     /// Claude Code notices under the island.
     pub claude_notices: bool,
-    pub island_merged: bool,
     /// The grown notch in the cover's colour.
     pub island_cover_tint: bool,
     /// Media and AI usage popups use the same deep dark surface as the island.
@@ -367,7 +368,6 @@ impl Default for MenuBarWidgets {
             circle: true,
             circle_menu: true,
             icon: MenuBarIcon::Ring,
-            window_tint: false,
             island: true,
             island_position: IslandPosition::Auto,
             usage_separate: false,
@@ -383,7 +383,6 @@ impl Default for MenuBarWidgets {
             clock_format: ClockFormat::Full,
             clock_size: 13,
             claude_notices: false,
-            island_merged: false,
             island_cover_tint: false,
             island_dark_popups: false,
             shelf: false,
@@ -421,8 +420,6 @@ struct Look {
     /// See `appearance::Look::glass`.
     glass: Glass,
     app_name: String,
-    /// The colour of the maximized window under the bar, while tinting.
-    tint: Option<[u8; 3]>,
     /// The app in front is on another display: its name shows dimmed here,
     /// as macOS does on the menu bars of the other displays.
     dim_app: bool,
@@ -438,7 +435,7 @@ struct Look {
     usage_enabled: bool,
     active_providers: ActiveProviders,
     panel: Option<Island>,
-    notice: Option<crate::claude::Notice>,
+    notice: Option<notice::IslandNotice>,
     usage_refreshing: bool,
     track: Option<Track>,
     library: media::LibrarySnapshot,
@@ -986,6 +983,26 @@ impl Drop for ExitAnimation {
     }
 }
 
+/// Never attach `CreateHostBackdropBrush()` to a menu bar HWND whose host
+/// backdrop failed to arm (e.g. on Windows 10 when early logon or DWM
+/// rejected `SetWindowCompositionAttribute`); doing so renders a solid black
+/// strip across the top of the screen (#438).
+pub(super) fn effective_bar_glass(
+    material: appearance::Material,
+    glass: appearance::Glass,
+    backdrop_armed: bool,
+) -> appearance::Glass {
+    if !glass.has_backdrop() || backdrop_armed {
+        return glass;
+    }
+    match material {
+        appearance::Material::Standard => appearance::Glass::Solid,
+        appearance::Material::Frosted
+        | appearance::Material::Clear
+        | appearance::Material::LiquidGlass => appearance::Glass::Translucent,
+    }
+}
+
 pub struct MenuBar {
     bluetooth: Option<bluetooth::Monitor>,
     /// In the bar row, where the pointer keeps the volume slider open: the
@@ -1017,6 +1034,10 @@ pub struct MenuBar {
     /// width must not shift the rest of the bar every two seconds.
     monitor_widths: (f32, [f32; 2]),
     hwnd: HWND,
+    /// Whether `enable_host_backdrop` succeeded on `hwnd` before binding
+    /// `DesktopWindowTarget`. When `false`, `CreateHostBackdropBrush()` would
+    /// render solid black, so `effective_bar_glass` skips it (#438).
+    backdrop_armed: bool,
     _target: DesktopWindowTarget,
     /// Stable parent: content refreshes must not restart reveal animations.
     surface: ContainerVisual,
@@ -1126,9 +1147,6 @@ pub struct MenuBar {
     panel_visual: Option<ContainerVisual>,
     panel_exit: Option<ExitAnimation>,
     panel_epoch: usize,
-    /// The maximized window the bar takes its colour from, and that colour.
-    window_source: isize,
-    window_color: Option<[u8; 3]>,
     visual_height: i32,
     triggers_span: Span,
     /// The AI capsules apart from the island; empty without them.
@@ -1154,13 +1172,21 @@ pub struct MenuBar {
     previous_reveal: Option<merged::Reveal>,
     /// When the grown notch last started opening, and from what.
     opening: Option<(Instant, merged::Reveal)>,
-    notice: Option<crate::claude::Notice>,
+    notice: Option<notice::IslandNotice>,
     /// The notice is on its way out.
     notice_closing: bool,
+    /// The last file that came to the shelf by itself and was told of.
+    shelf_told: u64,
+    /// The capsule's pulse for the file that came last (its serial), and
+    /// when it started.
+    shelf_pulse: Option<(u64, Instant)>,
     /// The island's own extent, where the grown notch closes to.
     closed_island: Span,
     /// Last window rectangle and visibility applied via `SetWindowPos`.
     placed_window: Option<(RECT, bool)>,
+    /// The popup's part of the window, in its own pixels, while the rest
+    /// beside it is cut off; `None` for a whole window (`sync_window_region`).
+    window_region: Option<RECT>,
     /// Whether `SHRINK_WINDOW` is queued to trim the HWND back to `visual_height`.
     pending_shrink: bool,
     panel_span: Span,

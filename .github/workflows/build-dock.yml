@@ -2,6 +2,11 @@ name: Build Muelle Dock
 
 on:
   workflow_dispatch:
+    inputs:
+      base_tag:
+        description: Upstream tag to build from (e.g. v0.1.61)
+        required: false
+        default: v0.1.61
 
 permissions:
   contents: read
@@ -10,14 +15,44 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout upstream Muelle at tag
+        uses: actions/checkout@v4
+        with:
+          repository: crafter-station/Muelle
+          ref: ${{ inputs.base_tag || 'v0.1.61' }}
+          path: muelle-src
+
+      - name: Checkout patched files from fork
+        uses: actions/checkout@v4
+        with:
+          path: fork-patch
+
+      - name: Apply keyboard icon patch
+        shell: pwsh
+        run: |
+          $files = @(
+            'crates/muelle-shell/src/launcher.rs',
+            'apps/dock/src/menubar.rs',
+            'apps/dock/src/menubar/render.rs',
+            'apps/dock/src/menubar/events.rs'
+          )
+          foreach ($f in $files) {
+            Copy-Item "fork-patch/$f" "muelle-src/$f" -Force
+            Write-Host "Patched $f"
+          }
+
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: muelle-src
+
       - name: Build muelle.exe (release)
+        working-directory: muelle-src
         run: cargo build --release -p muelle
+
       - name: Upload muelle.exe
         uses: actions/upload-artifact@v4
         with:
           name: muelle-exe
-          path: target/release/muelle.exe
+          path: muelle-src/target/release/muelle.exe
           if-no-files-found: error
           retention-days: 7
